@@ -1,0 +1,269 @@
+/* HTML */
+<!DOCTYPE html>
+<html lang="pt-BR">
+    <head>
+        <meta charset="UTF-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        <title>Localizador SUS & Farmácia Popular</title>
+        <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+        <link rel="stylesheet" href="css/estilo.css">
+    </head>
+    <body>
+        <div class="dashboard-container">
+            <header>
+                <h1>Localizador de Saúde e Medicamentos</h1>
+                <p>Sincronizado com MockAPI Cloud (Base OpenDataSUS)</p>
+            </header>
+
+            <section class="busca-box">
+                <form id="form-busca">
+                    <input type="text" id="input-cep" placeholder="Digite o CEP (ex: 70040010)" maxlength="8">
+                    <select id="filtro-tipo">
+                        <option value="todos">Todos os estabelecimentos</option>
+                        <option value="ubs">Atendimento Especializado / UBS</option>
+                        <option value="farmacia">Farmácia Popular</option>
+                        <option value="upa">UPA 24h (Urgência)</option>
+                        <option value="hospital">Hospital</option>
+                        <option value="caps">CAPS (Saúde Mental)</option>
+                    </select>
+                    <button type="submit">Filtrar</button>
+                    <button type="button" id="btn-limpar">Mostrar Todos</button>
+                </form>
+                <div id="status-api"></div>
+            </section>
+
+            <div class="row-conteudo">
+                <div id="lista-unidades" class="box-painel lista"></div>
+                <div id="mapa" class="box-painel"></div>
+            </div>
+        </div>
+
+        <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+        <script src="js/script.js"></script>
+    </body>
+</html>
+
+
+/* CSS */
+body {
+    font-family: "Segoe UI", sans-serif;
+    background: #f0f2f5;
+    margin: 0;
+    padding: 20px;
+}
+
+.dashboard-container {
+    max-width: 1200px;
+    margin: 0 auto;
+}
+
+header {
+    text-align: center;
+    margin-bottom: 20px;
+    color: #1c1e21;
+}
+
+.busca-box, .box-painel {
+    background: white;
+    padding: 20px;
+    border-radius: 10px;
+    box-shadow: 0 4px 6px rgba(0, 0, 0, 0.05);
+    margin-bottom: 20px;
+}
+
+form {
+    display: flex;
+    gap: 10px;
+    flex-wrap: wrap;
+}
+
+input, select, button {
+    padding: 10px;
+    font-size: 15px;
+    border: 1px solid #dee2e6;
+    border-radius: 6px;
+}
+
+input { flex: 1; min-width: 200px; }
+
+button {
+    background-color: #005ca9;
+    color: white;
+    border: none;
+    cursor: pointer;
+    font-weight: bold;
+}
+
+button#btn-limpar { background-color: #6c757d; }
+button:hover { opacity: 0.9; }
+
+#status-api {
+    margin-top: 10px;
+    color: #666;
+    font-style: italic;
+}
+
+.row-conteudo {
+    display: flex;
+    gap: 20px;
+}
+
+.lista {
+    flex: 1;
+    height: 450px;
+    overflow-y: auto;
+}
+
+#mapa {
+    flex: 2;
+    height: 450px; /* Obrigatório ter altura definida para o Leaflet renderizar */
+    z-index: 1;
+}
+
+.card-unidade {
+    border-bottom: 1px solid #eee;
+    padding: 12px 0;
+    cursor: pointer;
+}
+
+.card-unidade:hover { background: #f8f9fa; }
+
+.tag {
+    display: inline-block;
+    padding: 3px 8px;
+    font-size: 12px;
+    border-radius: 12px;
+    color: white;
+    margin-bottom: 5px;
+}
+.tag.ubs { background: #005ca9; }
+.tag.farmacia { background: #008542; }
+.tag.upa { background: #d9534f;}
+.tag.hospital { background: #6f42c1;}
+.tag.caps { background: #fd7e14;}
+
+
+// JS
+// Substitua pela URL gerada no seu projeto do MockAPI
+const URL_BASE = "https://6b0a166dad1cde812113a4e0.mockapi.io/api/Saude";
+
+let todasUnidades = [];
+let marcadores = [];
+
+// Inicializa o mapa (semelhante ao echarts.init)
+const mapa = L.map('mapa').setView([-15.7942, -47.8822], 4);
+L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    attribution: '© OpenStreetMap'
+}).addTo(mapa);
+
+// 1. Busca os dados na nuvem do MockAPI (Sincronização em Tempo Real)
+async function carregarUnidades() {
+    const status = document.getElementById('status-api');
+    try {
+        status.innerText = "Sincronizando dados com MockAPI...";
+        const resposta = await fetch(URL_BASE);
+        todasUnidades = await resposta.json();
+
+        renderizarMapaELista(todasUnidades);
+        status.innerText = `Base sincronizada: ${todasUnidades.length} estabelecimentos carregados.`;
+    } catch (err) {
+        status.innerText = "Falha ao carregar dados do MockAPI.";
+    }
+}
+
+// 2. Renderiza os pinos e a lista na tela
+function renderizarMapaELista(lista) {
+    const listaDiv = document.getElementById('lista-unidades');
+    listaDiv.innerHTML = "";
+
+    // Limpa pinos anteriores
+    marcadores.forEach(m => mapa.removeLayer(m));
+    marcadores = [];
+
+    if (lista.length === 0) {
+        listaDiv.innerHTML = "<p>Nenhum estabelecimento encontrado para este filtro.</p>";
+        return;
+    }
+
+    // Centraliza o mapa no primeiro item da lista
+    mapa.setView([lista[0].lat, lista[0].lng], 13);
+
+        const nomesTipos = {
+        ubs: 'UBS / Atenção Básica',
+        farmacia: 'Farmácia Popular',
+        upa: 'UPA 24h',
+        hospital: 'Hospital',
+        caps: 'CAPS (Saúde Mental)'
+    };
+
+    lista.forEach(u => {
+        const marcador = L.marker([u.lat, u.lng])
+            .addTo(mapa)
+            .bindPopup(`<b>${u.nome}</b><br>${u.endereco}<br><i>${u.servicos}</i>`);
+        
+        marcadores.push(marcador);
+
+        const card = document.createElement('div');
+        card.className = 'card-unidade';
+        card.innerHTML = `
+            <span class="tag ${u.tipo}">${nomesTipos[u.tipo] || u.tipo}</span>
+            <h3>${u.nome}</h3>
+            <p>${u.endereco}</p>
+            <small><strong>Serviços:</strong> ${u.servicos}</small>
+        `;
+
+        card.addEventListener('click', () => {
+            mapa.setView([u.lat, u.lng], 16);
+            marcador.openPopup();
+        });
+
+        listaDiv.appendChild(card);
+    });
+}
+
+// 3. Filtro por CEP (ViaCEP) + Tipo de estabelecimento
+document.getElementById('form-busca').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const cep = document.getElementById('input-cep').value.replace(/\D/g, '');
+    const tipo = document.getElementById('filtro-tipo').value;
+    const status = document.getElementById('status-api');
+
+    let cidadeFiltrada = null;
+
+    if (cep.length === 8) {
+        try {
+            status.innerText = "Consultando CEP...";
+            const res = await fetch(`https://viacep.com.br/ws/${cep}/json/`);
+            const dadosCep = await res.json();
+            if (!dadosCep.erro) {
+                cidadeFiltrada = dadosCep.localidade;
+                status.innerText = `Filtrando por: ${cidadeFiltrada} - ${dadosCep.uf}`;
+            } else {
+                status.innerText = "CEP não encontrado.";
+                return;
+            }
+        } catch {
+            status.innerText = "Erro ao consultar ViaCEP.";
+            return;
+        }
+    }
+
+    const filtrados = todasUnidades.filter(u => {
+        const bateCidade = !cidadeFiltrada || u.cidade.toLowerCase() === cidadeFiltrada.toLowerCase();
+        const bateTipo = tipo === "todos" || u.tipo === tipo;
+        return bateCidade && bateTipo;
+    });
+
+    renderizarMapaELista(filtrados);
+});
+
+// Botão para resetar filtros
+document.getElementById('btn-limpar').addEventListener('click', () => {
+    document.getElementById('input-cep').value = "";
+    document.getElementById('filtro-tipo').value = "todos";
+    renderizarMapaELista(todasUnidades);
+    document.getElementById('status-api').innerText = "Exibindo todos os estabelecimentos.";
+});
+
+// Inicialização automática ao abrir a página (padrão da aula)
+window.onload = carregarUnidades;
